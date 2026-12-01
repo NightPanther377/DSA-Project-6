@@ -1,35 +1,66 @@
 
+import csv
+import os
 import re
-import fifo
-import lru
 from tkinter import Tk, filedialog
+
+from fifo import FIFO
+from lru import run_LRU
+
+try:
+    import matplotlib.pyplot as plt
+    MATPLOTLIB_AVAILABLE = True
+except ImportError:
+    plt = None
+    MATPLOTLIB_AVAILABLE = False
+
+
+FRAM_SIZE = 256
+EXPECTED_ACCESSES = 10000
+DEFAULT_CAPACITIES = [4, 8, 16, 32]
 
 
 def read_trace(filename):
-    with open(filename, "r") as file:
+
+    with open(filename, "r", encoding="utf-8") as file:
         content = file.read()
 
     pattern = r"\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(-?\d+)\s*\}"
     matches = re.findall(pattern, content)
 
-    pages = [int(addr) for op, addr, value in matches]
+    trace = []
 
-    if len(pages) != 10000:
+    for op, address, value in matches:
+
+        op = int(op)
+        address = int(address)
+        value = int(value)
+
+        if op not in (0, 1):
+            raise ValueError("Invalid operation in trace.")
+
+        if not 0 <= address < FRAM_SIZE:
+            raise ValueError("Invalid memory address.")
+
+        trace.append((op, address, value))
+
+    if len(trace) != EXPECTED_ACCESSES:
         raise ValueError(
-            "Expected 10000 accesses, found " + str(len(pages))
+            "Expected 10000 accesses, but found "
+            + str(len(trace))
         )
 
-    return pages
+    return trace
 
 
-def main():
-    print("===== FIFO VS LRU CACHE SIMULATION =====")
+def choose_trace_file():
 
     root = Tk()
     root.withdraw()
+    root.attributes("-topmost", True)
 
     filename = filedialog.askopenfilename(
-        title="Select trace file",
+        title="Select trace_random.h",
         filetypes=[
             ("Trace files", "*.h *.txt"),
             ("All files", "*.*")
@@ -38,66 +69,395 @@ def main():
 
     root.destroy()
 
-    if not filename:
-        print("No file selected!")
-        return
+    return filename
 
-    try:
-        pages = read_trace(filename)
 
-        print("\nTrace loaded successfully!")
-        print("Total accesses:", len(pages))
+def read_capacities():
 
-        capacity = int(input("\nEnter cache capacity: "))
+    raw = input(
+        "\nEnter cache capacities separated by spaces "
+        "(press Enter for 4 8 16 32): "
+    ).strip()
 
-        if capacity <= 0 or capacity > 256:
-            print("Capacity must be between 1 and 256.")
-            return
+    if not raw:
+        capacities = DEFAULT_CAPACITIES[:]
+    else:
+        try:
+            capacities = [
+                int(item)
+                for item in raw.replace(",", " ").split()
+            ]
+        except ValueError:
+            raise ValueError("Capacities must be whole numbers.")
 
-        # Run both algorithms silently
-        fifo_hits, fifo_misses = fifo.FIFO(pages, capacity)
-        lru_hits, lru_misses = lru.run_LRU(pages, capacity)
+    if not capacities:
+        raise ValueError("Enter at least one capacity.")
 
-        total = len(pages)
+    for capacity in capacities:
 
-        # Display only final cache contents
-        print("\n========== FINAL CACHE CONTENTS ==========")
+        if capacity < 1 or capacity > FRAM_SIZE:
+            raise ValueError(
+                "Capacity must be between 1 and 256."
+            )
 
-        print("Queues Final Cache:", fifo.FINAL_CACHE)
-        print("LRU Final Cache:", lru.FINAL_CACHE)
+    return capacities
 
-        # Display final results
-        print("\n========== QUEUES RESULTS ==========")
 
-        print("Hits:", fifo_hits)
-        print("Misses:", fifo_misses)
-        print("Hit Ratio:", round(fifo_hits / total * 100, 2), "%")
-        print("Miss Ratio:", round(fifo_misses / total * 100, 2), "%")
+def run_baseline(trace):
 
-        print("\n========== LRU RESULTS ==========")
+    fram = [0] * FRAM_SIZE
 
-        print("Hits:", lru_hits)
-        print("Misses:", lru_misses)
-        print("Hit Ratio:", round(lru_hits / total * 100, 2), "%")
-        print("Miss Ratio:", round(lru_misses / total * 100, 2), "%")
+    fram_reads = 0
+    fram_writes = 0
 
-        # Final comparison
-        print("\n========== FINAL COMPARISON ==========")
+    for op, address, value in trace:
 
-        if fifo_hits > lru_hits:
-            print("Queues performs better.")
-
-        elif lru_hits > fifo_hits:
-            print("LRU performs better.")
+        if op == 0:
+            data = fram[address]
+            fram_reads += 1
 
         else:
-            print("Both algorithms perform equally.")
+            fram[address] = value
+            fram_writes += 1
 
-        print("\nSimulation completed!")
+    return {
+        "fram_reads": fram_reads,
+        "fram_writes": fram_writes,
+        "fram_accesses": fram_reads + fram_writes
+    }
 
-    except (ValueError, OSError) as error:
-        print("\nError:", error)
+
+def display_result(algorithm, capacity, result):
+
+    print("\n==========", algorithm, "==========")
+    print("Cache Capacity:", capacity)
+    print("Cache Hits:", result["hits"])
+    print("Cache Misses:", result["misses"])
+
+    print(
+        "Hit Ratio:",
+        round(result["hit_ratio"], 2), "%"
+    )
+
+    print(
+        "Miss Ratio:",
+        round(result["miss_ratio"], 2), "%"
+    )
+
+    print("FRAM Reads:", result["fram_reads"])
+    print("FRAM Writes:", result["fram_writes"])
+
+    print(
+        "Total FRAM Accesses:",
+        result["fram_accesses"]
+    )
+
+    print("Final Cache:", result["final_cache"])
+
+
+def save_results_csv(all_results, capacities,
+                     baseline, output_dir):
+
+    csv_path = os.path.join(
+        output_dir, "cache_results.csv"
+    )
+
+    columns = [
+        "Cache Capacity",
+        "Algorithm",
+        "Cache Hits",
+        "Cache Misses",
+        "Hit Ratio (%)",
+        "Miss Ratio (%)",
+        "FRAM Reads",
+        "FRAM Writes",
+        "Total FRAM Accesses"
+    ]
+
+    with open(
+        csv_path, "w", newline="", encoding="utf-8-sig"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file, fieldnames=columns
+        )
+
+        writer.writeheader()
+
+        
+        writer.writerow({
+            "Cache Capacity": "N/A",
+            "Algorithm": "No Cache",
+            "Cache Hits": "",
+            "Cache Misses": "",
+            "Hit Ratio (%)": "",
+            "Miss Ratio (%)": "",
+            "FRAM Reads": baseline["fram_reads"],
+            "FRAM Writes": baseline["fram_writes"],
+            "Total FRAM Accesses": baseline["fram_accesses"]
+        })
+
+       
+        for capacity in capacities:
+
+            for algorithm in ("FIFO", "LRU"):
+
+                result = all_results[capacity][algorithm]
+
+                writer.writerow({
+                    "Cache Capacity": capacity,
+                    "Algorithm": algorithm,
+                    "Cache Hits": result["hits"],
+                    "Cache Misses": result["misses"],
+                    "Hit Ratio (%)": round(
+                        result["hit_ratio"], 4
+                    ),
+                    "Miss Ratio (%)": round(
+                        result["miss_ratio"], 4
+                    ),
+                    "FRAM Reads": result["fram_reads"],
+                    "FRAM Writes": result["fram_writes"],
+                    "Total FRAM Accesses": result["fram_accesses"]
+                })
+
+    return csv_path
+
+
+def create_graph(capacities, all_results,
+                 baseline, output_dir, algorithm=None):
+
+    metrics = [
+        ("hits", "Cache Hits"),
+        ("misses", "Cache Misses"),
+        ("hit_ratio", "Hit Ratio (%)"),
+        ("miss_ratio", "Miss Ratio (%)"),
+        ("fram_reads", "FRAM Reads"),
+        ("fram_writes", "FRAM Writes"),
+        ("fram_accesses", "Total FRAM Accesses")
+    ]
+
+    fig, axes = plt.subplots(
+        3, 3, figsize=(15, 11)
+    )
+
+    axes = axes.flatten()
+
+    for axis, (metric, title) in zip(axes, metrics):
+
+        if algorithm:
+            algorithms = (algorithm,)
+        else:
+            algorithms = ("FIFO", "LRU")
+
+        for name in algorithms:
+
+            values = [
+                all_results[c][name][metric]
+                for c in capacities
+            ]
+
+            axis.plot(
+                capacities,
+                values,
+                marker="o",
+                linewidth=2,
+                label=name
+            )
+
+        # Show the no-cache result for FRAM measurements
+        if metric in (
+            "fram_reads",
+            "fram_writes",
+            "fram_accesses"
+        ):
+
+            axis.axhline(
+                baseline[metric],
+                linestyle="--",
+                linewidth=1.5,
+                label="No Cache"
+            )
+
+        axis.set_title(title)
+        axis.set_xlabel("Cache Capacity")
+        axis.set_ylabel(title)
+        axis.set_xticks(capacities)
+        axis.grid(True, alpha=0.3)
+        axis.legend()
+
+    # Hide unused graph spaces
+    for axis in axes[len(metrics):]:
+        axis.set_visible(False)
+
+    if algorithm:
+
+        graph_name = algorithm.lower() + "_graph.png"
+        heading = algorithm + " Cache Performance"
+
+    else:
+
+        graph_name = "fifo_vs_lru_graph.png"
+        heading = "FIFO vs LRU Cache Performance"
+
+    fig.suptitle(heading, fontsize=16)
+
+    fig.tight_layout(
+        rect=[0, 0, 1, 0.96]
+    )
+
+    graph_path = os.path.join(
+        output_dir, graph_name
+    )
+
+    fig.savefig(graph_path, dpi=200)
+
+    return graph_path
+
+
+def main():
+
+    print("===== FIFO VS LRU CACHE PROJECT =====")
+
+    print(
+        "Write Policy: Write-through with write-allocate"
+    )
+
+    filename = choose_trace_file()
+
+    if not filename:
+        print("No trace file selected.")
+        return
+
+    trace = read_trace(filename)
+
+    print("\nTrace loaded successfully!")
+    print("Total Memory Requests:", len(trace))
+
+    read_count = sum(
+        1 for op, address, value in trace if op == 0
+    )
+
+    write_count = sum(
+        1 for op, address, value in trace if op == 1
+    )
+
+    print("Read Requests:", read_count)
+    print("Write Requests:", write_count)
+
+    capacities = read_capacities()
+
+    # Run no-cache baseline
+    baseline = run_baseline(trace)
+
+    print("\n========== NO-CACHE BASELINE ==========")
+    print("FRAM Reads:", baseline["fram_reads"])
+    print("FRAM Writes:", baseline["fram_writes"])
+    print("Total FRAM Accesses:", baseline["fram_accesses"])
+
+    all_results = {}
+
+    # Run FIFO and LRU for each capacity
+    for capacity in capacities:
+
+        print("\n================================")
+        print("CACHE CAPACITY:", capacity)
+        print("================================")
+
+        fifo_result = FIFO(
+            trace, capacity, FRAM_SIZE
+        )
+
+        lru_result = run_LRU(
+            trace, capacity, FRAM_SIZE
+        )
+
+        all_results[capacity] = {
+            "FIFO": fifo_result,
+            "LRU": lru_result
+        }
+
+        display_result(
+            "FIFO RESULTS",
+            capacity,
+            fifo_result
+        )
+
+        display_result(
+            "LRU RESULTS",
+            capacity,
+            lru_result
+        )
+
+        if fifo_result["hits"] > lru_result["hits"]:
+            print("FIFO has more cache hits.")
+
+        elif lru_result["hits"] > fifo_result["hits"]:
+            print("LRU has more cache hits.")
+
+        else:
+            print("Both have equal cache hits.")
+
+    # Save CSV in the same folder as main.py
+    output_dir = os.path.dirname(
+        os.path.abspath(__file__)
+    )
+
+    csv_path = save_results_csv(
+        all_results,
+        capacities,
+        baseline,
+        output_dir
+    )
+
+    print("\nCSV SAVED:", csv_path)
+
+    # Create graphs
+    if MATPLOTLIB_AVAILABLE:
+
+        fifo_path = create_graph(
+            capacities,
+            all_results,
+            baseline,
+            output_dir,
+            "FIFO"
+        )
+
+        lru_path = create_graph(
+            capacities,
+            all_results,
+            baseline,
+            output_dir,
+            "LRU"
+        )
+
+        comparison_path = create_graph(
+            capacities,
+            all_results,
+            baseline,
+            output_dir
+        )
+
+        print("\nGRAPHS SAVED:")
+        print(fifo_path)
+        print(lru_path)
+        print(comparison_path)
+
+        # Display all three graphs
+        plt.show()
+        plt.close("all")
+
+    else:
+
+        print("\nMatplotlib is not installed.")
+        print("Install using: py -m pip install matplotlib")
+
+    print("\n===== PROJECT COMPLETED =====")
 
 
 if __name__ == "__main__":
-    main()
+
+    try:
+        main()
+
+    except (ValueError, OSError) as error:
+        print("\nError:", error)
