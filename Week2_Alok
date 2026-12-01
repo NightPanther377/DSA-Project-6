@@ -1,24 +1,113 @@
-FINAL_CACHE = []
+class Queue:
+    def __init__(self):
+        self.items = []
+
+    def enqueue(self, address):
+        """Add a new address at the rear of the queue."""
+        self.items.append(address)
+
+    def dequeue(self):
+        """Remove and return the oldest address."""
+        if self.is_empty():
+            raise IndexError("Cannot dequeue from an empty queue.")
+
+        return self.items.pop(0)
+
+    def is_empty(self):
+        return len(self.items) == 0
 
 
-def FIFO(pages, capacity):
-    global FINAL_CACHE
+class FIFOCache:
+    def __init__(self, capacity):
+        if capacity <= 0:
+            raise ValueError("Cache capacity must be greater than zero.")
 
-    cache = []
+        self.capacity = capacity
+        self.cache = {}
+        self.queue = Queue()
+
+    def contains(self, address):
+        return address in self.cache
+
+    def get(self, address):
+        return self.cache[address]
+
+    def put(self, address, value):
+
+        if address in self.cache:
+            self.cache[address] = value
+            return
+
+        if len(self.cache) >= self.capacity:
+            oldest = self.queue.dequeue()
+            del self.cache[oldest]
+
+        self.cache[address] = value
+        self.queue.enqueue(address)
+
+    def update(self, address, value):
+        self.cache[address] = value
+
+    def snapshot(self):
+        return [
+            (address, self.cache[address])
+            for address in self.queue.items
+        ]
+
+
+def FIFO(trace, capacity, fram_size=256):
+
+    if capacity <= 0 or capacity > fram_size:
+        raise ValueError("Invalid cache capacity.")
+
+    fram = [0] * fram_size
+    cache = FIFOCache(capacity)
+
     hits = 0
     misses = 0
+    fram_reads = 0
+    fram_writes = 0
 
-    for data in pages:
-        if data in cache:
-            hits += 1
+    for op, address, value in trace:
+
+        if op == 0:
+
+            if cache.contains(address):
+                hits += 1
+                cache.get(address)
+
+            else:
+                misses += 1
+                data = fram[address]
+                fram_reads += 1
+                cache.put(address, data)
+
+        elif op == 1:
+
+            if cache.contains(address):
+                hits += 1
+                cache.update(address, value)
+
+            else:
+                misses += 1
+                cache.put(address, value)
+
+            # Write-through: update FRAM on every write.
+            fram[address] = value
+            fram_writes += 1
+
         else:
-            misses += 1
+            raise ValueError("Invalid operation in trace.")
 
-            if len(cache) == capacity:
-                cache.pop(0)
+    total = hits + misses
 
-            cache.append(data)
-
-    FINAL_CACHE = cache.copy()
-
-    return hits, misses
+    return {
+        "hits": hits,
+        "misses": misses,
+        "hit_ratio": hits / total * 100 if total else 0,
+        "miss_ratio": misses / total * 100 if total else 0,
+        "fram_reads": fram_reads,
+        "fram_writes": fram_writes,
+        "fram_accesses": fram_reads + fram_writes,
+        "final_cache": cache.snapshot()
+    }
