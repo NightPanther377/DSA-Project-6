@@ -1,81 +1,157 @@
-
-FINAL_CACHE = []
-
-
 class Node:
-    def __init__(self, data):
-        self.data = data
+    def __init__(self, address, value):
+        self.address = address
+        self.value = value
         self.prev = None
         self.next = None
 
 
 class LRUCache:
     def __init__(self, capacity):
+        if capacity <= 0:
+            raise ValueError("Cache capacity must be greater than zero.")
+
         self.capacity = capacity
         self.cache = {}
         self.head = None
         self.tail = None
         self.size = 0
-        self.hits = 0
-        self.misses = 0
+
+    def contains(self, address):
+        return address in self.cache
 
     def remove_node(self, node):
-        if node.prev:
+
+        if node.prev is not None:
             node.prev.next = node.next
         else:
             self.head = node.next
 
-        if node.next:
+        if node.next is not None:
             node.next.prev = node.prev
         else:
             self.tail = node.prev
 
-    def insert_front(self, node):
+        node.prev = None
+        node.next = None
+
+    def add_front(self, node):
+
         node.prev = None
         node.next = self.head
 
-        if self.head:
+        if self.head is not None:
             self.head.prev = node
         else:
             self.tail = node
 
         self.head = node
 
-    def access(self, data):
-        if data in self.cache:
-            self.hits += 1
-            node = self.cache[data]
-            self.remove_node(node)
-            self.insert_front(node)
+    def get(self, address):
+
+        node = self.cache[address]
+
+        self.remove_node(node)
+        self.add_front(node)
+
+        return node.value
+
+    def put(self, address, value):
+
+        if address in self.cache:
+            self.update(address, value)
+            return
+
+        if self.size >= self.capacity:
+
+            removed = self.tail
+
+            self.remove_node(removed)
+            del self.cache[removed.address]
+
+            self.size -= 1
+
+        node = Node(address, value)
+
+        self.add_front(node)
+        self.cache[address] = node
+
+        self.size += 1
+
+    def update(self, address, value):
+
+        node = self.cache[address]
+        node.value = value
+
+        self.remove_node(node)
+        self.add_front(node)
+
+    def snapshot(self):
+
+        items = []
+        current = self.head
+
+        while current is not None:
+            items.append((current.address, current.value))
+            current = current.next
+
+        return items
+
+
+def run_LRU(trace, capacity, fram_size=256):
+
+    if capacity <= 0 or capacity > fram_size:
+        raise ValueError("Invalid cache capacity.")
+
+    fram = [0] * fram_size
+    cache = LRUCache(capacity)
+
+    hits = 0
+    misses = 0
+    fram_reads = 0
+    fram_writes = 0
+
+    for op, address, value in trace:
+
+        if op == 0:
+
+            if cache.contains(address):
+                hits += 1
+                cache.get(address)
+
+            else:
+                misses += 1
+                data = fram[address]
+                fram_reads += 1
+
+                cache.put(address, data)
+
+        elif op == 1:
+
+            if cache.contains(address):
+                hits += 1
+                cache.update(address, value)
+
+            else:
+                misses += 1
+                cache.put(address, value)
+
+            # Write-through: update FRAM on every write.
+            fram[address] = value
+            fram_writes += 1
 
         else:
-            self.misses += 1
+            raise ValueError("Invalid operation in trace.")
 
-            if self.size == self.capacity:
-                removed = self.tail
-                self.remove_node(removed)
-                del self.cache[removed.data]
-                self.size -= 1
+    total = hits + misses
 
-            node = Node(data)
-            self.insert_front(node)
-            self.cache[data] = node
-            self.size += 1
-
-
-def run_LRU(pages, capacity):
-    global FINAL_CACHE
-
-    lru = LRUCache(capacity)
-
-    for data in pages:
-        lru.access(data)
-
-    FINAL_CACHE = []
-    temp = lru.head
-
-    while temp:
-        FINAL_CACHE.append(temp.data)
-        temp = temp.next
-
-    return lru.hits, lru.misses
+    return {
+        "hits": hits,
+        "misses": misses,
+        "hit_ratio": hits / total * 100 if total else 0,
+        "miss_ratio": misses / total * 100 if total else 0,
+        "fram_reads": fram_reads,
+        "fram_writes": fram_writes,
+        "fram_accesses": fram_reads + fram_writes,
+        "final_cache": cache.snapshot()
+    }
